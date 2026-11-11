@@ -16,7 +16,7 @@ use crate::reveal::Reveal;
 use crate::settings_header::header;
 use crate::settings_logic::{self, Feature};
 use crate::settings_window::SettingsView;
-use crate::text::muted;
+use crate::text::{LAUNCH_AT_LOGIN, muted};
 use crate::theme::{self, ACCENT_TINT};
 
 impl Render for SettingsView {
@@ -57,7 +57,7 @@ impl Render for SettingsView {
                     .fill()
                     .title("General")
                     .child(toggle_row(
-                        "Launch with Windows",
+                        LAUNCH_AT_LOGIN,
                         Feature::LaunchAtLogin,
                         self,
                         cx,

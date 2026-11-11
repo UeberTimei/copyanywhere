@@ -38,9 +38,14 @@ pub fn cursor_position() -> (i32, i32) {
     device_state().map_or((0, 0), |device| device.get_mouse().coords)
 }
 
-// DeviceState panics on Linux when there is no X display, and the release build aborts on panic
+// DeviceState panics on Linux without an X display and on macOS without Accessibility,
+// and the release build aborts on panic
 fn device_state() -> Option<DeviceState> {
     if cfg!(target_os = "linux") && std::env::var_os("DISPLAY").is_none() {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    if !macos_accessibility_client::accessibility::application_is_trusted_with_prompt() {
         return None;
     }
     Some(DeviceState::new())

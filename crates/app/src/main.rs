@@ -12,7 +12,6 @@ use application::auto_copy::AutoCopy;
 use application::session::Session;
 use domain::update::is_offered;
 use infrastructure::{release_feed, self_update, settings_file};
-use ui::tray::Tray;
 
 fn main() -> anyhow::Result<()> {
     let session = Arc::new(Session::new(settings_file::load()));
@@ -38,7 +37,6 @@ fn main() -> anyhow::Result<()> {
             }
         });
     }
-    let tray = Tray::new(session.is_enabled())?;
-    shell::run(session, tray, toast_requests, updates);
+    shell::run(session, toast_requests, updates);
     Ok(())
 }

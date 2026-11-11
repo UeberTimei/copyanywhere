@@ -20,18 +20,22 @@ const TICK: Duration = Duration::from_millis(16);
 /// Ticks without a window (about 5 s) before idle memory is handed back to Windows.
 const TRIM_AFTER: u32 = 300;
 
-pub fn run(
-    session: Arc<Session>,
-    tray: Tray,
-    toasts: Receiver<(i32, i32)>,
-    updates: Receiver<Release>,
-) {
+pub fn run(session: Arc<Session>, toasts: Receiver<(i32, i32)>, updates: Receiver<Release>) {
     application()
         .with_assets(assets::Assets)
         // the tray, not a window, keeps the app alive
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             init(cx);
+            // macOS needs NSApplication running before a status item exists
+            let tray = match Tray::new(session.is_enabled()) {
+                Ok(tray) => tray,
+                Err(error) => {
+                    eprintln!("{error}");
+                    cx.quit();
+                    return;
+                }
+            };
             Theme::change(ThemeMode::Dark, None, cx);
             Theme::update(cx, |theme| {
                 theme.background.l += LIFT;

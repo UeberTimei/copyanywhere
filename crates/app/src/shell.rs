@@ -108,6 +108,8 @@ fn handle(
 }
 
 fn open_settings(session: &Arc<Session>, window: &mut Option<AnyWindowHandle>, cx: &mut App) {
+    // The tray app is never the active app, so macOS would otherwise leave the window behind others.
+    cx.activate(true);
     let open = window.filter(|handle| cx.windows().contains(handle));
     match open {
         Some(handle) => {

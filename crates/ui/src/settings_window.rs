@@ -18,7 +18,7 @@ pub struct SettingsActions {
     pub enabled: bool,
     pub save: Rc<dyn Fn(Settings)>,
     pub running_programs: Arc<dyn Fn() -> Vec<Program>>,
-    pub pick_program: Arc<dyn Fn() -> Option<Program> + Send + Sync>,
+    pub pick_program: Rc<dyn Fn() -> Option<Program>>,
 }
 
 pub struct SettingsView {
@@ -30,7 +30,7 @@ pub struct SettingsView {
     programs: Vec<Program>,
     save: Rc<dyn Fn(Settings)>,
     running_programs: Arc<dyn Fn() -> Vec<Program>>,
-    pick_program: Arc<dyn Fn() -> Option<Program> + Send + Sync>,
+    pick_program: Rc<dyn Fn() -> Option<Program>>,
 }
 
 pub fn open(cx: &mut App, actions: SettingsActions, at: (i32, i32)) -> Option<AnyWindowHandle> {
@@ -138,11 +138,11 @@ impl SettingsView {
     }
 
     pub(crate) fn browse_program(&mut self, cx: &mut Context<Self>) {
-        // The dialog runs its own message loop; on the UI thread it re-enters gpui while the click is still being handled.
-        let pick = Arc::clone(&self.pick_program);
+        // Native dialogs must open on the main thread (AppKit on macOS), which foreground tasks run on.
+        let pick = Rc::clone(&self.pick_program);
         self.browsing = true;
         cx.spawn(async move |this, cx| {
-            let picked = cx.background_spawn(async move { pick() }).await;
+            let picked = pick();
             this.update(cx, |this, _| this.browsing = false).ok();
             if let Some(program) = picked {
                 this.update(cx, |this, cx| {

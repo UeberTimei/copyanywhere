@@ -1,10 +1,14 @@
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{ActiveTheme, IconName};
-use gpui_kit::{App, FontWeight, Hsla, IntoElement, div, prelude::*, px, rgb};
+use gpui_kit::{App, FontWeight, Hsla, IntoElement, Window, div, prelude::*, px, rgb};
 
 use crate::theme;
 
-pub fn header(enabled: bool, cx: &App) -> impl IntoElement {
+pub fn header(
+    enabled: bool,
+    on_close: impl Fn(&mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
     let (status, dot) = if enabled {
         ("Auto-copy is on", Hsla::from(rgb(theme::ACCENT)))
     } else {
@@ -28,13 +32,13 @@ pub fn header(enabled: bool, cx: &App) -> impl IntoElement {
                         .child(status),
                 ),
         )
-        .child(close_button())
+        .child(close_button(on_close))
 }
 
-fn close_button() -> impl IntoElement {
+fn close_button(on_close: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
     Button::new("close")
         .ghost()
         .compact()
         .icon(IconName::Close)
-        .on_click(|_, window, _| window.remove_window())
+        .on_click(move |_, window, cx| on_close(window, cx))
 }

@@ -13,6 +13,19 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::Spot;
 use crate::placement::{Area, pixel_size};
 
+/// No height animation on Windows.
+#[derive(Clone, Copy)]
+pub struct Shape;
+
+impl Shape {
+    pub fn set_fraction(&self, _: f64) {}
+    pub fn raise(&self) {}
+}
+
+pub fn animate_open(_: &Window) -> Option<Shape> {
+    None
+}
+
 // GPUI creates popups with an overlapped style whose minimum height includes a caption, so
 // the window is turned into a plain popup and given its exact size and place natively.
 // Must run outside an app update: resizing makes GPUI paint synchronously

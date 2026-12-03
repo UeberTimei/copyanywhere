@@ -17,6 +17,126 @@ pub fn client_origin(_: Handle) -> (i32, i32) {
     (0, 0)
 }
 
+/// A native window whose height can be changed with its top edge fixed, to grow it open and shrink it shut.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+pub struct Shape {
+    ns_window: usize,
+    frame: Rect,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct Rect {
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+}
+
+// SAFETY: Rect has the layout and encoding of CGRect.
+#[cfg(target_os = "macos")]
+unsafe impl objc2::Encode for Rect {
+    const ENCODING: objc2::Encoding = objc2::Encoding::Struct(
+        "CGRect",
+        &[
+            objc2::Encoding::Struct(
+                "CGPoint",
+                &[objc2::Encoding::Double, objc2::Encoding::Double],
+            ),
+            objc2::Encoding::Struct(
+                "CGSize",
+                &[objc2::Encoding::Double, objc2::Encoding::Double],
+            ),
+        ],
+    );
+}
+
+#[cfg(target_os = "macos")]
+impl Shape {
+    /// Puts the window above every other app's normal windows.
+    pub fn raise(&self) {
+        use objc2::msg_send;
+        use objc2::runtime::AnyObject;
+
+        // SAFETY: the window is alive right after it was shown; orderFrontRegardless exists on NSWindow.
+        unsafe {
+            let _: () = msg_send![self.ns_window as *mut AnyObject, orderFrontRegardless];
+        }
+    }
+
+    /// Shows `fraction` (0..=1) of the window's full height, hanging from its top edge.
+    pub fn set_fraction(&self, fraction: f64) {
+        use objc2::msg_send;
+        use objc2::runtime::{AnyObject, Bool};
+
+        let full = self.frame;
+        // whole points only: a fractional edge shimmers while it moves
+        let h = (full.h * fraction).round().max(1.0);
+        let frame = Rect {
+            y: full.y + full.h - h,
+            h,
+            ..full
+        };
+        // SAFETY: the caller checked the window is alive; setFrame:display: exists on NSWindow.
+        unsafe {
+            let _: () =
+                msg_send![self.ns_window as *mut AnyObject, setFrame: frame, display: Bool::NO];
+        }
+    }
+}
+
+/// Collapses the window to a sliver so it can grow open once shown (macOS only).
+#[cfg(target_os = "macos")]
+pub fn animate_open(window: &Window) -> Option<Shape> {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    /// NSWindowAnimationBehaviorNone: the growth is the only animation.
+    const NONE: isize = 2;
+    /// NSFloatingWindowLevel
+    const FLOATING: isize = 3;
+    // Window also has an inherent window_handle() returning gpui's handle, so name the trait.
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(appkit) = handle.as_raw() else {
+        return None;
+    };
+    let view = appkit.ns_view.as_ptr().cast::<AnyObject>();
+    // SAFETY: ns_view is the live NSView of this window; the selectors exist on AppKit.
+    let shape = unsafe {
+        let ns_window: *mut AnyObject = msg_send![view, window];
+        if ns_window.is_null() {
+            return None;
+        }
+        let _: () = msg_send![ns_window, setAnimationBehavior: NONE];
+        let _: () = msg_send![ns_window, setLevel: FLOATING];
+        let frame: Rect = msg_send![ns_window, frame];
+        Shape {
+            ns_window: ns_window as usize,
+            frame,
+        }
+    };
+    shape.set_fraction(0.0);
+    Some(shape)
+}
+
+#[cfg(not(target_os = "macos"))]
+#[derive(Clone, Copy)]
+pub struct Shape;
+
+#[cfg(not(target_os = "macos"))]
+impl Shape {
+    pub fn set_fraction(&self, _: f64) {}
+    pub fn raise(&self) {}
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn animate_open(_: &Window) -> Option<Shape> {
+    None
+}
+
 /// Cursor coordinates are already logical here.
 pub fn cursor_scale(_: &Window) -> f32 {
     1.0

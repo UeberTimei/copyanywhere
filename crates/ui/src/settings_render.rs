@@ -7,7 +7,8 @@ use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants};
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{Icon, IconName};
 use gpui_kit::{
-    AnimationExt, App, Context, Hsla, IntoElement, Render, Window, div, prelude::*, radians, rgb,
+    AnimationExt, App, Context, Hsla, IntoElement, Render, Window, div, prelude::*, px, radians,
+    rgb,
 };
 
 use crate::exclusion_list::{Callback, exclusion_list};
@@ -41,7 +42,9 @@ impl Render for SettingsView {
 
         div()
             .id("settings")
-            .size_full()
+            // full height always, so the contents stay still while the panel reveals them
+            .w_full()
+            .h(px(theme::WINDOW_HEIGHT))
             .flex()
             .flex_col()
             .gap_4()
@@ -51,7 +54,14 @@ impl Render for SettingsView {
             .border_1()
             .border_color(cx.theme().border)
             .overflow_y_scroll()
-            .child(header(self.enabled, cx))
+            .child(header(
+                self.enabled,
+                {
+                    let view = cx.entity();
+                    move |window, cx| view.update(cx, |this, cx| this.close(window, cx))
+                },
+                cx,
+            ))
             .child(
                 GroupBox::new()
                     .fill()

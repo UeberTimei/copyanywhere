@@ -32,6 +32,7 @@ pub fn show(cx: &mut App, at: (i32, i32)) {
     );
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
         focus: false,
         show: true,
         window_background: WindowBackgroundAppearance::Transparent,

@@ -13,11 +13,7 @@ const C: Key = Key::Other(8);
 #[cfg(not(target_os = "macos"))]
 const C: Key = Key::Unicode('c');
 
-const COPY: [(Key, Direction); 3] = [
-    (MODIFIER, Press),
-    (C, Click),
-    (MODIFIER, Release),
-];
+const COPY: [(Key, Direction); 3] = [(MODIFIER, Press), (C, Click), (MODIFIER, Release)];
 
 pub fn send_copy_shortcut() {
     let Ok(mut enigo) = Enigo::new(&Settings::default()) else {

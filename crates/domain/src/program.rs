@@ -16,7 +16,11 @@ impl Program {
     /// `Title - exe`, or just `exe` when there is no title worth showing.
     pub fn label(&self) -> String {
         match self.title.as_deref().map(str::trim) {
-            Some(title) if !title.is_empty() && !title.eq_ignore_ascii_case(&self.exe) => {
+            // "Zed.exe" repeats "zed.exe" (a file name differing in case), but "Ghostty" is a real name for "ghostty"
+            Some(title)
+                if !title.is_empty()
+                    && !(title.eq_ignore_ascii_case(&self.exe) && title.contains('.')) =>
+            {
                 format!("{title} - {}", self.exe)
             }
             _ => self.exe.clone(),

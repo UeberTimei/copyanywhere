@@ -20,18 +20,22 @@ const TICK: Duration = Duration::from_millis(16);
 /// Ticks without a window (about 5 s) before idle memory is handed back to Windows.
 const TRIM_AFTER: u32 = 300;
 
-pub fn run(
-    session: Arc<Session>,
-    tray: Tray,
-    toasts: Receiver<(i32, i32)>,
-    updates: Receiver<Release>,
-) {
+pub fn run(session: Arc<Session>, toasts: Receiver<(i32, i32)>, updates: Receiver<Release>) {
     application()
         .with_assets(assets::Assets)
         // the tray, not a window, keeps the app alive
         .with_quit_mode(QuitMode::Explicit)
         .run(move |cx: &mut App| {
             init(cx);
+            // macOS needs NSApplication running before a status item exists
+            let tray = match Tray::new(session.is_enabled()) {
+                Ok(tray) => tray,
+                Err(error) => {
+                    eprintln!("{error}");
+                    cx.quit();
+                    return;
+                }
+            };
             Theme::change(ThemeMode::Dark, None, cx);
             Theme::update(cx, |theme| {
                 theme.background.l += LIFT;
@@ -42,8 +46,10 @@ pub fn run(
                 commands.send(command).ok();
             });
             let mut window: Option<AnyWindowHandle> = None;
-            // opened by the first right-click, since only the native menu needs it
-            let mut anchor: Option<AnyWindowHandle> = None;
+            // opened up front: creating it on the first right-click delays the menu and lets the cursor drift
+            let anchor: Option<AnyWindowHandle> = anchor::open(cx);
+            // where the tray was right-clicked: by the time "Settings" is picked the cursor is down in the menu
+            let mut menu_at = (0, 0);
             let mut quiet = 0u32;
             cx.spawn(async move |cx| {
                 loop {
@@ -63,16 +69,14 @@ pub fn run(
                             tray.poll().or_else(|| menu_commands.try_recv().ok())
                         {
                             if command == TrayCommand::Menu {
-                                if anchor.is_none() {
-                                    anchor = anchor::open(cx);
-                                }
                                 if let Some(anchor) = anchor {
                                     let at = mouse_hook::cursor_position();
+                                    menu_at = at;
                                     tray_menu::show(cx, anchor, at, session.is_enabled());
                                 }
                                 continue;
                             }
-                            handle(command, &session, &tray, &mut window, cx);
+                            handle(command, &session, &tray, &mut window, menu_at, cx);
                         }
                         let shown = cx.windows().len() > usize::from(anchor.is_some());
                         quiet = if shown { 0 } else { quiet.saturating_add(1) };
@@ -91,19 +95,27 @@ fn handle(
     session: &Arc<Session>,
     tray: &Tray,
     window: &mut Option<AnyWindowHandle>,
+    menu_at: (i32, i32),
     cx: &mut App,
 ) {
     match command {
         TrayCommand::Toggle => {
             tray.set_enabled(session.toggle()).ok();
         }
-        TrayCommand::Settings => open_settings(session, window, cx),
+        TrayCommand::Settings => open_settings(session, window, menu_at, cx),
         TrayCommand::Exit => cx.quit(),
         TrayCommand::Menu => {}
     }
 }
 
-fn open_settings(session: &Arc<Session>, window: &mut Option<AnyWindowHandle>, cx: &mut App) {
+fn open_settings(
+    session: &Arc<Session>,
+    window: &mut Option<AnyWindowHandle>,
+    at: (i32, i32),
+    cx: &mut App,
+) {
+    // The tray app is never the active app, so macOS would otherwise leave the window behind others.
+    cx.activate(true);
     let open = window.filter(|handle| cx.windows().contains(handle));
     match open {
         Some(handle) => {
@@ -111,9 +123,6 @@ fn open_settings(session: &Arc<Session>, window: &mut Option<AnyWindowHandle>, c
                 .update(cx, |_, window, _| window.activate_window())
                 .ok();
         }
-        None => {
-            *window =
-                settings_window::open(cx, settings_actions(session), mouse_hook::cursor_position())
-        }
+        None => *window = settings_window::open(cx, settings_actions(session), at),
     }
 }

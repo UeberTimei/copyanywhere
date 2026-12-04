@@ -10,33 +10,38 @@ permissions:
 
 jobs:
   ci:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxi-dev libxtst-dev libxdo-dev libxcb1-dev libxcb-xkb-dev libxcb-randr0-dev libfontconfig-dev libasound2-dev libdbus-1-dev libssl-dev
       - uses: Swatinem/rust-cache@v2
       - run: cargo xtask ci
       - name: Check the 32-bit and ARM64 builds
+        if: runner.os == 'Windows'
         run: |
           rustup target add i686-pc-windows-msvc aarch64-pc-windows-msvc
           cargo check --workspace --target i686-pc-windows-msvc
           cargo check --workspace --target aarch64-pc-windows-msvc
 
-  # Publishes a GitHub release with the 64-bit, 32-bit and ARM64 exes whenever the version in
-  # crates/app/Cargo.toml has no release yet. Bump it to ship a new one.
-  release:
+  # A release is made whenever the version in crates/app/Cargo.toml has no release yet. Bump it to ship one.
+  version:
     needs: ci
     if: github.event_name == 'push'
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      found: ${{ steps.exists.outputs.found }}
     steps:
       - uses: actions/checkout@v5
-      - uses: Swatinem/rust-cache@v2
-      - name: Read version
-        id: version
-        shell: bash
+      - id: version
         run: echo "tag=v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name=="copyanywhere") | .version')" >> "$GITHUB_OUTPUT"
-      - name: Check for an existing release
-        id: exists
-        shell: bash
+      - id: exists
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -45,16 +50,21 @@ jobs:
           else
             echo "found=false" >> "$GITHUB_OUTPUT"
           fi
+
+  build-windows:
+    needs: version
+    if: needs.version.outputs.found == 'false'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
       # Nightly rebuilds std with immediate-abort panics, which makes the exe about 1 MiB smaller.
       # Pinned so a later nightly renaming the flags cannot break a release.
-      - name: Install nightly
-        if: steps.exists.outputs.found == 'false'
-        uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: nightly-2026-10-29
           components: rust-src
       - name: Build release exes
-        if: steps.exists.outputs.found == 'false'
         shell: bash
         env:
           CARGO_PROFILE_RELEASE_PANIC: immediate-abort
@@ -62,20 +72,68 @@ jobs:
           for target in x86_64-pc-windows-msvc i686-pc-windows-msvc aarch64-pc-windows-msvc; do
             cargo build --release -p copyanywhere -Zbuild-std=std,panic_abort -Zpanic-immediate-abort --target $target
           done
+          # Asset names must match release_feed.rs, which the self-updater looks them up by.
+          mkdir out
+          cp target/x86_64-pc-windows-msvc/release/copyanywhere.exe out/CopyAnywhere-x64.exe
+          cp target/i686-pc-windows-msvc/release/copyanywhere.exe out/CopyAnywhere-x86.exe
+          cp target/aarch64-pc-windows-msvc/release/copyanywhere.exe out/CopyAnywhere-arm64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: out/*
+
+  build-unix:
+    needs: version
+    if: needs.version.outputs.found == 'false'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu, asset: CopyAnywhere-linux-x64 }
+          - { os: macos-latest, target: aarch64-apple-darwin, asset: CopyAnywhere-macos-arm64 }
+          - { os: macos-latest, target: x86_64-apple-darwin, asset: CopyAnywhere-macos-x64 }
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Linux libraries
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libxi-dev libxtst-dev libxdo-dev libxcb1-dev libxcb-xkb-dev libxcb-randr0-dev libfontconfig-dev libasound2-dev libdbus-1-dev libssl-dev
+      - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: |
+          cargo build --release -p copyanywhere --target ${{ matrix.target }}
+          mkdir out
+          cp target/${{ matrix.target }}/release/copyanywhere out/${{ matrix.asset }}
+      # The updater swaps the bare binary in place; the DMG is what people download to install.
+      - name: Package the DMG
+        if: runner.os == 'macOS'
+        run: scripts/make-dmg.sh out/${{ matrix.asset }} "${{ needs.version.outputs.tag }}" out/${{ matrix.asset }}.dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: out/*
+
+  # Lists the downloads first, then their checksums in the same order.
+  publish:
+    needs: [version, build-windows, build-unix]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
       - name: Publish release
-        if: steps.exists.outputs.found == 'false'
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+        working-directory: artifacts
         run: |
-          # Asset names must match release_feed.rs, which the self-updater looks them up by.
-          cp target/x86_64-pc-windows-msvc/release/copyanywhere.exe CopyAnywhere-x64.exe
-          cp target/i686-pc-windows-msvc/release/copyanywhere.exe CopyAnywhere-x86.exe
-          cp target/aarch64-pc-windows-msvc/release/copyanywhere.exe CopyAnywhere-arm64.exe
-          sha256sum CopyAnywhere-x64.exe > CopyAnywhere-x64.exe.sha256
-          sha256sum CopyAnywhere-x86.exe > CopyAnywhere-x86.exe.sha256
-          sha256sum CopyAnywhere-arm64.exe > CopyAnywhere-arm64.exe.sha256
-          gh release create "${{ steps.version.outputs.tag }}" CopyAnywhere-*.exe CopyAnywhere-*.exe.sha256 \
+          files="CopyAnywhere-x64.exe CopyAnywhere-x86.exe CopyAnywhere-arm64.exe CopyAnywhere-macos-arm64.dmg CopyAnywhere-macos-x64.dmg CopyAnywhere-linux-x64 CopyAnywhere-macos-arm64 CopyAnywhere-macos-x64"
+          for file in $files; do sha256sum "$file" > "$file.sha256"; done
+          sums=$(for file in $files; do echo "$file.sha256"; done)
+          gh release create "${{ needs.version.outputs.tag }}" $files $sums \
+            --repo "${{ github.repository }}" \
             --target "${{ github.sha }}" \
-            --title "CopyAnywhere ${{ steps.version.outputs.tag }}" \
+            --title "CopyAnywhere ${{ needs.version.outputs.tag }}" \
             --generate-notes

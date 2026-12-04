@@ -1,24 +1,27 @@
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use domain::program::Program;
 use domain::settings::Settings;
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, Context, WindowBounds, WindowOptions, open_window, point,
-    prelude::*, px, size,
+    AnyWindowHandle, App, BackgroundExecutor, Bounds, Context, Window, WindowBounds, WindowOptions,
+    open_window, prelude::*, px, size,
 };
 
-use crate::native_window::{Spot, handle_of, show_at};
+use crate::native_window::{Shape, Spot, animate_open, handle_of, opening_origin, show_at};
 use crate::placement::centered_above;
 use crate::settings_logic::{self, Feature};
 use crate::theme;
+
+const BROWSE_SETTLE: Duration = Duration::from_millis(500);
 
 pub struct SettingsActions {
     pub settings: Settings,
     pub enabled: bool,
     pub save: Rc<dyn Fn(Settings)>,
     pub running_programs: Arc<dyn Fn() -> Vec<Program>>,
-    pub pick_program: Arc<dyn Fn() -> Option<Program> + Send + Sync>,
+    pub pick_program: Rc<dyn Fn() -> Option<Program>>,
 }
 
 pub struct SettingsView {
@@ -27,55 +30,98 @@ pub struct SettingsView {
     pub(crate) picker_open: bool,
     pub(crate) picker_toggles: usize,
     browsing: bool,
+    closing: bool,
+    shape: Option<Shape>,
     programs: Vec<Program>,
     save: Rc<dyn Fn(Settings)>,
     running_programs: Arc<dyn Fn() -> Vec<Program>>,
-    pick_program: Arc<dyn Fn() -> Option<Program> + Send + Sync>,
+    pick_program: Rc<dyn Fn() -> Option<Program>>,
 }
 
 pub fn open(cx: &mut App, actions: SettingsActions, at: (i32, i32)) -> Option<AnyWindowHandle> {
     let logical_size = (theme::WINDOW_WIDTH, theme::WINDOW_HEIGHT);
-    let bounds = Bounds::new(
-        point(px(0.), px(0.)),
-        size(px(logical_size.0), px(logical_size.1)),
-    );
-    let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: None,
-        is_resizable: false,
-        show: true,
-        ..Default::default()
-    };
-    let (handle, _) = open_window(options, cx, |window, cx| {
-        cx.new(|cx| {
-            cx.observe_window_activation(window, |this: &mut SettingsView, window, _| {
-                // The browse dialog takes focus on purpose; every other focus loss means a click elsewhere.
-                if !window.is_window_active() && !this.browsing {
-                    window.remove_window();
-                }
-            })
-            .detach();
-            SettingsView::new(actions)
-        })
-    })
-    .ok()?;
     let spot = Spot {
         at,
         logical_size,
         origin: centered_above,
         activate: true,
     };
+    let bounds = Bounds::new(
+        opening_origin(cx, &spot),
+        size(px(logical_size.0), px(logical_size.1)),
+    );
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: None,
+        is_resizable: false,
+        is_movable: false,
+        // macOS animates a window only when it is ordered front after its animation behavior is set
+        show: !cfg!(target_os = "macos"),
+        ..Default::default()
+    };
+    let mut shape = None;
+    let (handle, _) = open_window(options, cx, |window, cx| {
+        shape = animate_open(window);
+        cx.new(|cx| {
+            cx.observe_window_activation(window, |this: &mut SettingsView, window, cx| {
+                // The browse dialog takes focus on purpose; every other focus loss means a click elsewhere.
+                if !window.is_window_active() && !this.browsing {
+                    this.close(window, cx);
+                }
+            })
+            .detach();
+            SettingsView::new(actions, shape)
+        })
+    })
+    .ok()?;
     cx.spawn(async move |cx| {
         if let Ok(Some(hwnd)) = handle.update(cx, |_, window, _| handle_of(window)) {
             show_at(hwnd, &spot);
+        }
+        #[cfg(target_os = "macos")]
+        handle
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+        if let Some(shape) = shape {
+            shape.raise();
+            let executor = cx.background_executor().clone();
+            tween(&executor, shape, true, || {
+                handle.update(cx, |_, _, _| ()).is_ok()
+            })
+            .await;
         }
     })
     .detach();
     Some(handle)
 }
 
+/// Grows (or shrinks) the window's height from (or to) nothing, stopping early if the window goes away.
+async fn tween(
+    executor: &BackgroundExecutor,
+    shape: Shape,
+    grow: bool,
+    mut alive: impl FnMut() -> bool,
+) {
+    const FRAME: Duration = Duration::from_millis(8);
+    let total = Duration::from_millis(theme::WINDOW_ANIMATION_MS);
+    // Progress follows the clock, not the tick count, so a late tick does not make a visible hitch.
+    let start = Instant::now();
+    loop {
+        executor.timer(FRAME).await;
+        if !alive() {
+            return;
+        }
+        let t = (start.elapsed().as_secs_f64() / total.as_secs_f64()).min(1.0);
+        let eased = 1.0 - (1.0 - t).powi(3);
+        shape.set_fraction(if grow { eased } else { 1.0 - eased });
+        if t >= 1.0 {
+            return;
+        }
+    }
+}
+
 impl SettingsView {
-    fn new(actions: SettingsActions) -> Self {
+    fn new(actions: SettingsActions, shape: Option<Shape>) -> Self {
         let programs = (actions.running_programs)();
         Self {
             programs,
@@ -84,9 +130,29 @@ impl SettingsView {
             picker_open: false,
             picker_toggles: 0,
             browsing: false,
+            closing: false,
+            shape,
             save: actions.save,
             running_programs: actions.running_programs,
             pick_program: actions.pick_program,
+        }
+    }
+
+    /// Shrinks the window shut (or just closes it where it cannot shrink).
+    pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closing {
+            return;
+        }
+        self.closing = true;
+        match self.shape {
+            Some(shape) => window
+                .spawn(cx, async move |cx| {
+                    let executor = cx.background_executor().clone();
+                    tween(&executor, shape, false, || cx.update(|_, _| ()).is_ok()).await;
+                    cx.update(|window, _| window.remove_window()).ok();
+                })
+                .detach(),
+            None => window.remove_window(),
         }
     }
 
@@ -138,11 +204,13 @@ impl SettingsView {
     }
 
     pub(crate) fn browse_program(&mut self, cx: &mut Context<Self>) {
-        // The dialog runs its own message loop; on the UI thread it re-enters gpui while the click is still being handled.
-        let pick = Arc::clone(&self.pick_program);
+        // Native dialogs must open on the main thread (AppKit on macOS), which foreground tasks run on.
+        let pick = Rc::clone(&self.pick_program);
         self.browsing = true;
         cx.spawn(async move |this, cx| {
-            let picked = cx.background_spawn(async move { pick() }).await;
+            let picked = pick();
+            // The dialog's close reports the window as inactive a moment later; that is not a click elsewhere.
+            cx.background_executor().timer(BROWSE_SETTLE).await;
             this.update(cx, |this, _| this.browsing = false).ok();
             if let Some(program) = picked {
                 this.update(cx, |this, cx| {

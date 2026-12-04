@@ -6,7 +6,11 @@ fn main() {
         }
         winresource::WindowsResource::new()
             .set_icon("assets/copyanywhere.ico")
+            .set("CompanyName", "ÜberTimaeus")
+            .set("LegalCopyright", "ÜberTimaeus")
+            .set("ProductName", "CopyAnywhere")
+            .set("FileDescription", "CopyAnywhere")
             .compile()
-            .expect("failed to embed the program icon");
+            .expect("failed to embed the program icon and version info");
     }
 }
